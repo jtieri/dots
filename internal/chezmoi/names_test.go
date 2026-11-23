@@ -272,3 +272,60 @@ func chezmoiTargetPath(t *testing.T, home, src, config string, sources ...string
 	out, err := exec.CommandContext(t.Context(), "chezmoi", args...).Output()
 	return string(out), err
 }
+
+// scriptNames are script names with the phase ScriptPhase should find and
+// the target chezmoi gives them, which shows which prefixes chezmoi took as
+// attributes.
+var scriptNames = []struct {
+	name   string
+	want   Phase
+	target string
+}{
+	{"run_x.sh", During, "x.sh"},
+	{"run_before_x.sh", Before, "x.sh"},
+	{"run_after_x.sh", After, "x.sh"},
+	{"run_once_x.sh", During, "x.sh"},
+	{"run_once_before_x.sh", Before, "x.sh"},
+	{"run_once_after_x.sh", After, "x.sh"},
+	{"run_onchange_x.sh", During, "x.sh"},
+	{"run_onchange_before_x.sh.tmpl", Before, "x.sh"},
+	{"run_onchange_after_x.sh", After, "x.sh"},
+	{"run_after.sh", During, "after.sh"},
+	{"run_before_after_x.sh", Before, "after_x.sh"},
+	{"run_after_once_x.sh", After, "once_x.sh"},
+	{"run_once_onchange_after_x.sh", During, "onchange_after_x.sh"},
+	{"run_onchange_once_before_x.sh", During, "once_before_x.sh"},
+}
+
+func TestScriptPhase(t *testing.T) {
+	for _, tt := range scriptNames {
+		if got := ScriptPhase(tt.name); got != tt.want {
+			t.Errorf("ScriptPhase(%q) = %d, want %d", tt.name, got, tt.want)
+		}
+	}
+}
+
+// TestScriptPhaseMatchesChezmoi checks that chezmoi reads the same prefixes
+// as attributes that ScriptPhase does.
+func TestScriptPhaseMatchesChezmoi(t *testing.T) {
+	home := testenv.Isolate(t)
+	src := t.TempDir()
+	config := filepath.Join(t.TempDir(), "chezmoi.toml")
+	testenv.WriteFile(t, config, "")
+
+	want := make(map[string]string) // source path to target
+	for i, tt := range scriptNames {
+		dir := fmt.Sprintf("n%d", i)
+		testenv.WriteFile(t, filepath.Join(src, dir, tt.name), "#!/bin/sh\n")
+		want[dir+"/"+tt.name] = dir + "/" + tt.target
+	}
+	got := make(map[string]string)
+	for target, paths := range chezmoiManaged(t, home, src, config, "scripts") {
+		got[paths.SourceRelative] = target
+	}
+	for s, target := range want {
+		if got[s] != target {
+			t.Errorf("%q: chezmoi's target is %q, want %q", s, got[s], target)
+		}
+	}
+}

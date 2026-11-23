@@ -3,6 +3,7 @@ package chezmoi
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -271,6 +272,74 @@ func TestClientApply(t *testing.T) {
 			t.Errorf(".b = %q after Force, want the repo's version", read(".b"))
 		}
 	})
+}
+
+// TestClientApplyOrder checks that Apply runs scripts before, among and after
+// the files the way a full "chezmoi apply" does. Given targets, chezmoi
+// itself runs everything in name order, so the scripts here are named in the
+// opposite order to the one they must run in.
+func TestClientApplyOrder(t *testing.T) {
+	d := testenv.NewDotfiles(t, map[string]string{"dot_keep": ""})
+	c := &Client{}
+	ctx := t.Context()
+	src := func(name string) string { return filepath.Join(d.Source, name) }
+	home := func(name string) string { return filepath.Join(d.Home, name) }
+
+	const report = "#!/bin/sh\necho \"%s: a=$(cat \"$HOME/.a\" 2>/dev/null) z=$(cat \"$HOME/.config/z\" 2>/dev/null)\" >>\"$HOME/.log\"\n"
+	testenv.WriteFile(t, src("dot_a"), "a")
+	testenv.WriteFile(t, src("dot_config/z"), "z")
+	scripts := map[string]string{
+		"run_onchange_after_10-after.sh":   "10-after",
+		"run_onchange_20-during.sh":        "20-during",
+		"run_onchange_before_30-before.sh": "30-before",
+	}
+	for name, label := range scripts {
+		testenv.WriteFile(t, src(".chezmoiscripts/"+name), fmt.Sprintf(report, label))
+	}
+
+	// Apply what chezmoi reports, as dots apply does.
+	entries, err := c.Status(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var targets []string
+	for _, e := range entries {
+		targets = append(targets, home(e.Path))
+	}
+	if err := c.Apply(ctx, ApplyOptions{Targets: targets, Stdout: io.Discard, Stderr: io.Discard}); err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.ReadFile(home(".log"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "30-before: a= z=\n" + // before every file
+		"20-during: a=a z=\n" + // among the files, in name order
+		"10-after: a=a z=z\n" // after every file
+	if diff := cmp.Diff(want, string(log)); diff != "" {
+		t.Errorf("scripts ran in the wrong order (-want +got):\n%s", diff)
+	}
+}
+
+func TestClientApplyStopsAtFailedScript(t *testing.T) {
+	d := testenv.NewDotfiles(t, map[string]string{"dot_keep": ""})
+	c := &Client{}
+	ctx := t.Context()
+	src := func(name string) string { return filepath.Join(d.Source, name) }
+	home := func(name string) string { return filepath.Join(d.Home, name) }
+
+	testenv.WriteFile(t, src("dot_a"), "a\n") // sorts before the scripts
+	testenv.WriteFile(t, src(".chezmoiscripts/run_onchange_before_10-fail.sh"), "#!/bin/sh\nexit 3\n")
+	testenv.WriteFile(t, src(".chezmoiscripts/run_onchange_after_20-after.sh"), "#!/bin/sh\ntouch \"$HOME/.after-ran\"\n")
+	targets := []string{home(".chezmoiscripts/10-fail.sh"), home(".chezmoiscripts/20-after.sh"), home(".a")}
+	if err := c.Apply(ctx, ApplyOptions{Targets: targets, Stdout: io.Discard, Stderr: io.Discard}); err == nil {
+		t.Fatal("Apply() with a failing script: error = nil, want one")
+	}
+	for _, name := range []string{".a", ".after-ran"} {
+		if _, err := os.Lstat(home(name)); !os.IsNotExist(err) {
+			t.Errorf("%s exists after a script before it failed, want it missing", name)
+		}
+	}
 }
 
 func TestClientInit(t *testing.T) {

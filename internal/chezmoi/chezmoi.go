@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -232,18 +233,62 @@ type ApplyOptions struct {
 // Apply makes the targets match the repo, running the scripts among them. It
 // does nothing when there are no targets, where chezmoi would apply
 // everything.
+//
+// Given targets, chezmoi runs scripts in name order among the files instead
+// of before or after them, so Apply runs chezmoi once per phase: the scripts
+// that run before the files, then the files and the other scripts, then the
+// scripts that run after the files. That is the order a full "chezmoi apply"
+// follows. Apply stops at the first run that fails.
 func (c *Client) Apply(ctx context.Context, opts ApplyOptions) error {
 	if len(opts.Targets) == 0 {
 		return nil
 	}
-	args := []string{"apply"}
-	if opts.Force {
-		args = append(args, "--force")
+	phases, err := c.scriptPhases(ctx)
+	if err != nil {
+		return err
 	}
-	cmd := c.command(ctx, append(append(args, "--"), opts.Targets...)...)
-	cmd.Stdout, cmd.Stderr = opts.Stdout, opts.Stderr
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("chezmoi apply: %w", err)
+	var runs [After + 1][]string
+	for _, target := range opts.Targets {
+		phase, ok := phases[filepath.Clean(target)]
+		if !ok {
+			phase = During
+		}
+		runs[phase] = append(runs[phase], target)
+	}
+	for _, targets := range runs {
+		if len(targets) == 0 {
+			continue
+		}
+		args := []string{"apply"}
+		if opts.Force {
+			args = append(args, "--force")
+		}
+		cmd := c.command(ctx, append(append(args, "--"), targets...)...)
+		cmd.Stdout, cmd.Stderr = opts.Stdout, opts.Stderr
+		if err := cmd.Run(); err != nil {
+			return fmt.Errorf("chezmoi apply: %w", err)
+		}
 	}
 	return nil
+}
+
+// scriptPhases returns when each of the repo's scripts runs, keyed by the
+// script's target, an absolute path.
+func (c *Client) scriptPhases(ctx context.Context) (map[string]Phase, error) {
+	out, err := c.output(ctx, "managed", "--include=scripts", "--path-style=all", "--format=json")
+	if err != nil {
+		return nil, err
+	}
+	var scripts map[string]struct {
+		Absolute       string `json:"absolute"`
+		SourceRelative string `json:"sourceRelative"`
+	}
+	if err := json.Unmarshal(out, &scripts); err != nil {
+		return nil, fmt.Errorf("reading chezmoi's list of scripts: %w", err)
+	}
+	phases := make(map[string]Phase, len(scripts))
+	for _, s := range scripts {
+		phases[filepath.Clean(s.Absolute)] = ScriptPhase(path.Base(s.SourceRelative))
+	}
+	return phases, nil
 }

@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jtieri/dots/internal/dotfiles"
+	"github.com/jtieri/dots/internal/testenv"
 )
 
 var now = time.Date(2026, 10, 25, 14, 2, 5, 0, time.Local)
@@ -129,6 +130,25 @@ func TestApplyStopsWhenBackupFails(t *testing.T) {
 	wantFile(t, filepath.Join(d.Home, ".here"), "edited here\n")
 	wantFile(t, filepath.Join(d.Home, ".update"), "update\n")
 	wantNoFile(t, filepath.Join(d.Home, ".setup-ran"))
+}
+
+// TestApplyRunsAfterScriptsLast checks that a script that runs after the
+// files can use a file deployed in the same apply, even when the file's name
+// sorts after the script's.
+func TestApplyRunsAfterScriptsLast(t *testing.T) {
+	td, d := newDotfiles(t)
+	testenv.WriteFile(t, filepath.Join(td.Source, "dot_config/tool/executable_hello"),
+		"#!/bin/sh\ntouch \"$HOME/.hello-ran\"\n")
+	testenv.WriteFile(t, filepath.Join(td.Source, ".chezmoiscripts/run_onchange_after_10-hello.sh"),
+		"#!/bin/sh\nexec \"$HOME/.config/tool/hello\"\n")
+	plan, err := Preview(t.Context(), d)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := plan.Apply(t.Context(), d, options(Keep, "")); err != nil {
+		t.Fatal(err)
+	}
+	wantFile(t, filepath.Join(d.Home, ".hello-ran"), "")
 }
 
 func TestApplyNothing(t *testing.T) {

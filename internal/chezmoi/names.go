@@ -61,6 +61,37 @@ func Parse(sourceRel string, dir bool) (target string, attrs Attributes, ok bool
 	return path.Join(parts...), attrs, true
 }
 
+// A Phase is when a full "chezmoi apply" runs a script.
+type Phase int
+
+const (
+	// Before scripts run before any file is written.
+	Before Phase = iota
+	// During scripts run among the files, in name order.
+	During
+	// After scripts run once every file is written.
+	After
+)
+
+// ScriptPhase returns when chezmoi runs the script whose source file is
+// named name, a run_ name without its directory. The prefixes are read in
+// the order chezmoi reads them.
+func ScriptPhase(name string) Phase {
+	name = strings.TrimPrefix(name, "run_")
+	if s, cut := strings.CutPrefix(name, "once_"); cut {
+		name = s
+	} else {
+		name = strings.TrimPrefix(name, "onchange_")
+	}
+	switch {
+	case strings.HasPrefix(name, "before_"):
+		return Before
+	case strings.HasPrefix(name, "after_"):
+		return After
+	}
+	return During
+}
+
 // dirTarget returns the target name of a source directory, and whether it is
 // an external_ directory and a private one. The prefixes are stripped in the
 // order chezmoi strips them.
